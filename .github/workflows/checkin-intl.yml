@@ -1,0 +1,81 @@
+name: WorkBuddy 国际版每日自动签到
+
+# ─────────────────────────────────────────────────────────────
+#  WorkBuddy 国际版（WorkBuddy AI · www.workbuddy.ai）云端签到
+#  凭据：Secret WB_INTL_REFRESH_TOKEN（长效令牌）
+#        Secret WB_INTL_DOMAIN（默认 www.workbuddy.ai）
+#        Secret WB_INTL_UID（可选，缺省从接口令牌 JWT 的 sub 解析）
+#  说明：国际版后端没有成长中心 / 小小熊旅行，本工作流只做签到领取。
+# ─────────────────────────────────────────────────────────────
+
+on:
+  schedule:
+    # GitHub Actions 使用 UTC 时间：
+    # 北京时间 08:25 / 16:25 / 次日 00:25 各跑一次（三次冗余，谁先跑成功其余幂等跳过）
+    - cron: '25 0,8,16 * * *'
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: '仅查询状态，不执行领取'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: workbuddy-intl-checkin
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checkin-intl:
+    name: 国际版签到（WorkBuddy AI）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      WB_INTL_REFRESH_TOKEN: ${{ secrets.WB_INTL_REFRESH_TOKEN }}
+      WB_INTL_DOMAIN: ${{ secrets.WB_INTL_DOMAIN }}
+      WB_INTL_UID: ${{ secrets.WB_INTL_UID }}
+
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 检查凭据是否已配置
+        run: |
+          if [ -z "$WB_INTL_REFRESH_TOKEN" ]; then
+            echo "::error::未配置国际版凭据。请在仓库 Settings → Secrets and variables → Actions 添加「WB_INTL_REFRESH_TOKEN」。"
+            exit 1
+          fi
+          echo "✓ 凭据已配置：WB_INTL_REFRESH_TOKEN（国际版长效令牌；内容不外显）"
+          echo "✓ 接口域名：${WB_INTL_DOMAIN:-www.workbuddy.ai}"
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 环境自检（只读）
+        run: python scripts/workbuddy_checkin_intl.py --diagnose
+
+      - name: 执行国际版每日签到
+        id: intl
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.check_only }}" = "true" ]; then
+            ARGS="--check-only"
+          fi
+          set +e
+          python scripts/workbuddy_checkin_intl.py $ARGS
+          rc=$?
+          set -e
+          echo "checkin_exit_code=$rc" >> "$GITHUB_OUTPUT"
+          exit $rc
+
+      - name: 失败时终止任务（触发 GitHub 失败通知）
+        if: steps.intl.outcome != 'success'
+        run: |
+          echo "::error::国际版签到任务未成功（退出码 ${{ steps.intl.outputs.checkin_exit_code }}），请查看上方日志与摘要"
+          exit 1
